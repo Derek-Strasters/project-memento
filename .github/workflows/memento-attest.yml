@@ -6,6 +6,7 @@ on:
     paths:
       - "MEMENTO_ROOT.md"
       - "domains/**"
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:
@@ -18,11 +19,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Build deterministic Merkle manifest
         run: |
-          sha256sum MEMENTO_ROOT.md $(find domains -type f | sort) > memento_manifest.sha256
+          paths=()
+          [ -f MEMENTO_ROOT.md ] && paths+=("MEMENTO_ROOT.md")
+          [ -d domains ] && paths+=("domains")
+          if [ "${#paths[@]}" -gt 0 ]; then
+            find "${paths[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum > memento_manifest.sha256
+          fi
+          if [ ! -s memento_manifest.sha256 ]; then
+            find . -maxdepth 3 -not -path './.git/*' -not -name 'memento_manifest.sha256' -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum > memento_manifest.sha256
+          fi
           cat memento_manifest.sha256
 
       - name: Generate keyless Sigstore OIDC attestation

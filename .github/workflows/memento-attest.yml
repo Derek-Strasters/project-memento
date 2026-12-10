@@ -1,0 +1,31 @@
+name: Attest Memento State
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "MEMENTO_ROOT.md"
+      - "domains/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  attest-state:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build deterministic Merkle manifest
+        run: |
+          sha256sum MEMENTO_ROOT.md $(find domains -type f | sort) > memento_manifest.sha256
+          cat memento_manifest.sha256
+
+      - name: Generate keyless Sigstore OIDC attestation
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: "memento_manifest.sha256"

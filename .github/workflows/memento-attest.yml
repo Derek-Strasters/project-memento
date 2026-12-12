@@ -6,11 +6,12 @@ on:
     paths:
       - "MEMENTO_ROOT.md"
       - "domains/**"
+      - "scripts/**"
       - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
   attestations: write
 
@@ -18,25 +19,51 @@ jobs:
   attest-state:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (SHA-256 object format)
         uses: actions/checkout@v7
-        with:
-          persist-credentials: false
 
-      - name: Build deterministic Merkle manifest
+      - name: Fetch prior ratchet block if present
         run: |
-          paths=()
-          [ -f MEMENTO_ROOT.md ] && paths+=("MEMENTO_ROOT.md")
-          [ -d domains ] && paths+=("domains")
-          if [ "${#paths[@]}" -gt 0 ]; then
-            find "${paths[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum > memento_manifest.sha256
+          if git ls-remote --exit-code --heads origin attested-state >/dev/null 2>&1; then
+            git fetch --depth=1 origin attested-state:refs/remotes/origin/attested-state
+            git show origin/attested-state:memento_ratchet.json > /tmp/prev_ratchet.json
           fi
-          if [ ! -s memento_manifest.sha256 ]; then
-            find . -maxdepth 3 -not -path './.git/*' -not -name 'memento_manifest.sha256' -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum > memento_manifest.sha256
-          fi
+
+      - name: Mint Layer-2 WOTS-SHA256 ratchet and Merkle manifest
+        env:
+          MEMENTO_WOTS_SEED: ${{ secrets.MEMENTO_WOTS_SEED }}
+        run: |
+          python3 scripts/memento_crypto.py sign \
+            --prev /tmp/prev_ratchet.json \
+            --commit "${{ github.sha }}"
           cat memento_manifest.sha256
 
-      - name: Generate keyless Sigstore OIDC attestation
+      - name: Mint Layer-1 keyless Sigstore OIDC attestation
+        id: attest
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: "memento_manifest.sha256"
+
+      - name: Pack, self-verify, and publish portable bundle to attested-state
+        run: |
+          python3 scripts/memento_crypto.py pack \
+            --sigstore-bundle "${{ steps.attest.outputs.bundle-path }}" \
+            --out /tmp/memento_bundle.json
+          mv memento_manifest.sha256 /tmp/memento_manifest.sha256
+          mv memento_ratchet.json /tmp/memento_ratchet.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git show-ref --verify --quiet refs/remotes/origin/attested-state; then
+            git checkout -B attested-state refs/remotes/origin/attested-state
+          else
+            git checkout --orphan attested-state
+            git rm -rf .
+          fi
+
+          mv /tmp/memento_bundle.json ./memento_bundle.json
+          mv /tmp/memento_manifest.sha256 ./memento_manifest.sha256
+          mv /tmp/memento_ratchet.json ./memento_ratchet.json
+          git add memento_bundle.json memento_manifest.sha256 memento_ratchet.json
+          git commit -m "Attest Memento block for main@${{ github.sha }}"
+          git push origin attested-state
